@@ -1,5 +1,9 @@
 # 🪙 Decentralized Stablecoin (DSC)
 
+![Smart Contract Development](https://img.shields.io/badge/Focus-Smart%20Contract%20Development-blue)
+![Education](https://img.shields.io/badge/Learning-Cyfrin%20Updraft-orange)
+![License](https://img.shields.io/badge/License-MIT%20License-yellow)
+
 A decentralized, algorithmic, overcollateralized stablecoin system built with Solidity and Foundry. DSC is pegged 1:1 to USD and backed entirely by exogenous crypto collateral (WETH & WBTC) — no governance, no fees, fully on-chain.
 
 ---
