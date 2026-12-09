@@ -41,7 +41,7 @@ DSC is inspired by MakerDAO's DAI but is intentionally minimal — no governance
 3. **Redeem Collateral** — Users burn DSC to unlock and withdraw their collateral.
 4. **Liquidation** — If a user's Health Factor drops below 1 (collateral value falls too close to minted DSC value), anyone can liquidate them and receive a 10% liquidation bonus.
 
-> The protocol is designed so that it is **always** worth more in collateral than the total DSC supply — this is the core invariant.
+> Minting and withdrawals enforce a per-user collateralization threshold using the configured oracle prices. A market price decline can still make the protocol undercollateralized; this is not an unconditional system-wide guarantee.
 
 ---
 
@@ -120,7 +120,7 @@ forge test --match-path test/unit/**
 ### Run invariant tests
 
 ```bash
-forge test --mt invariant_protocolMustHaveMoreValueThanTotalSupply -vv
+forge test --match-path test/fuzz/Invariants.t.sol -vv
 ```
 
 ### Run with verbosity
@@ -133,30 +133,19 @@ forge test -vvvv
 
 ## Invariants
 
-The protocol enforces one critical invariant, verified via Foundry's stateful fuzzing:
+Foundry's stateful fuzzing checks the following properties under fixed mock prices and supported handler actions:
 
-> **The total collateral value (in USD) held by the protocol must always exceed the total DSC supply.**
+- Aggregate collateral value covers DSC supply under the test's fixed prices.
+- DSC total supply equals the sum of tracked borrower debt.
+- Engine collateral balances equal the sum of collateral credited to tracked users.
+- Tracked borrowers remain above the minimum health factor after successful handler actions.
+- Selected read-only getters remain callable.
 
-This is tested in `Invariants.t.sol` using a `Handler` contract that:
+These checks do not simulate market price changes, oracle outages, non-standard collateral behavior, or adversarial token contracts. They are regression properties, not a security proof or audit. See [SECURITY_REVIEW.md](SECURITY_REVIEW.md) for assumptions and known limitations. The `Handler` contract:
 
 - Bounds all inputs to valid ranges to avoid meaningless reverts.
 - Tracks addresses that have deposited collateral so `mintDsc` always operates on a valid actor.
-- Calls `depositCollateral`, `mintDsc`, and `redeemCollateral` across randomized actors and amounts.
-
-**Key invariant function:**
-
-```solidity
-function invariant_protocolMustHaveMoreValueThanTotalSupply() public view {
-    uint256 totalSupply = dsc.totalSupply();
-    uint256 totalWethDeposited = IERC20(weth).balanceOf(address(dsce));
-    uint256 totalWbtcDeposited = IERC20(wbtc).balanceOf(address(dsce));
-
-    uint256 wethValue = dsce.getUsdValue(weth, totalWethDeposited);
-    uint256 wbtcValue = dsce.getUsdValue(wbtc, totalWbtcDeposited);
-
-    assert(wethValue + wbtcValue >= totalSupply);
-}
-```
+- Calls collateral deposit, mint, burn, and health-preserving redemption actions across randomized actors and amounts.
 
 ---
 

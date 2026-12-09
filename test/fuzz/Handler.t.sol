@@ -4,11 +4,10 @@
 
 pragma solidity ^0.8.19;
 
-import {Test, console} from "forge-std/Test.sol";
+import {Test} from "forge-std/Test.sol";
 import {DSCEngine} from "../../src/DSCEngine.sol";
 import {DecentralizedStableCoin} from "../../src/DecentralizedStableCoin.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
-import {MockV3Aggregator} from "../../test/mocks/MockV3Aggregator.sol";
 
 contract Handler is Test {
     DSCEngine dsce;
@@ -19,7 +18,7 @@ contract Handler is Test {
 
     uint256 public timesMintIsCalled;
     address[] public usersWithCollateralDeposited;
-    MockV3Aggregator public ethUsdPriceFeed;
+    mapping(address user => bool known) private s_knownUsers;
 
     uint256 MAX_DEPOSIT_SIZE = type(uint96).max; // the mazx uint96 value
 
@@ -32,7 +31,6 @@ contract Handler is Test {
         weth = ERC20Mock(collateralTokens[0]);
         wbtc = ERC20Mock(collateralTokens[1]);
 
-        ethUsdPriceFeed = MockV3Aggregator(dsce.getCollateralTokenPriceFeed(address(weth)));
     }
 
     // redeem collateral <-
@@ -45,8 +43,7 @@ contract Handler is Test {
         collateral.approve(address(dsce), amountCollateral);
         dsce.depositCollateral(address(collateral), amountCollateral);
         vm.stopPrank();
-        // double push
-        usersWithCollateralDeposited.push(msg.sender);
+        _trackUser(msg.sender);
     }
 
     function mintDsc(uint256 amount, uint256 addressSeed) public {
@@ -70,21 +67,44 @@ contract Handler is Test {
     }
 
     function redeemCollateral(uint256 collateralSeed, uint256 amountCollateral) public {
+        if (usersWithCollateralDeposited.length == 0) return;
+        address sender = usersWithCollateralDeposited[collateralSeed % usersWithCollateralDeposited.length];
         ERC20Mock collateral = _getCollateralFromSeed(collateralSeed);
-        uint256 maxCollateralToRedeem = dsce.getCollateralBalanceOfUser(address(collateral), msg.sender);
-        // there is a bug, where a user can redeem more than they have, this fuzz test wouldn't catch it
-        amountCollateral = bound(amountCollateral, 0, maxCollateralToRedeem);
+        uint256 deposited = dsce.getCollateralBalanceOfUser(sender, address(collateral));
+        (uint256 debt, uint256 totalCollateralValue) = dsce.getAccountInformation(sender);
+        uint256 maxRedeemable = deposited;
+        if (debt != 0) {
+            uint256 requiredCollateralValue = debt * 2;
+            if (totalCollateralValue <= requiredCollateralValue) return;
+            uint256 removableValue = totalCollateralValue - requiredCollateralValue;
+            uint256 valueOfSelectedToken = dsce.getUsdValue(address(collateral), deposited);
+            if (removableValue < valueOfSelectedToken) {
+                maxRedeemable = dsce.getTokenAmountFromUsd(address(collateral), removableValue);
+            }
+        }
+        amountCollateral = bound(amountCollateral, 0, maxRedeemable);
         if (amountCollateral == 0) {
             return;
         }
+        vm.prank(sender);
         dsce.redeemCollateral(address(collateral), amountCollateral);
     }
 
-    // This breaks our invariant test suite!!!!
-    // function updateCollateralPrice(uint96 newPrice) public {
-    //     int256 newPriceInt = int256(uint256(newPrice));
-    //     ethUsdPriceFeed.updateAnswer(newPriceInt);
-    // }
+    function burnDsc(uint256 amount, uint256 addressSeed) public {
+        if (usersWithCollateralDeposited.length == 0) return;
+        address sender = usersWithCollateralDeposited[addressSeed % usersWithCollateralDeposited.length];
+        (uint256 debt,) = dsce.getAccountInformation(sender);
+        if (debt == 0) return;
+        amount = bound(amount, 1, debt);
+        vm.startPrank(sender);
+        dsc.approve(address(dsce), amount);
+        dsce.burnDsc(amount);
+        vm.stopPrank();
+    }
+
+    function getUserCount() external view returns (uint256) {
+        return usersWithCollateralDeposited.length;
+    }
 
     // Helper Functions
     function _getCollateralFromSeed(uint256 collateralSeed) private view returns (ERC20Mock) {
@@ -92,5 +112,12 @@ contract Handler is Test {
             return weth;
         }
         return wbtc;
+    }
+
+    function _trackUser(address user) private {
+        if (!s_knownUsers[user]) {
+            s_knownUsers[user] = true;
+            usersWithCollateralDeposited.push(user);
+        }
     }
 }

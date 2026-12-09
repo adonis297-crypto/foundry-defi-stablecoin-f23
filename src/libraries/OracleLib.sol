@@ -15,6 +15,7 @@ import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interf
  */
 library OracleLib {
     error OracleLib__StalePrice();
+    error OracleLib__InvalidPrice();
 
     uint256 private constant TIMEOUT = 3 hours; // 3 * 60 * 60 = 10800 seconds
 
@@ -26,9 +27,12 @@ library OracleLib {
         (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound) =
             priceFeed.latestRoundData();
 
-        if (answeredInRound < roundId || updatedAt == 0) revert OracleLib__StalePrice();
+        if (answeredInRound < roundId || updatedAt == 0 || updatedAt > block.timestamp) {
+            revert OracleLib__StalePrice();
+        }
         uint256 secondsSince = block.timestamp - updatedAt;
         if (secondsSince > TIMEOUT) revert OracleLib__StalePrice();
+        if (answer <= 0) revert OracleLib__InvalidPrice();
         return (roundId, answer, startedAt, updatedAt, answeredInRound);
     }
 

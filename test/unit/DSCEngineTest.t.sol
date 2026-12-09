@@ -8,6 +8,8 @@ import {DecentralizedStableCoin} from "../../src/DecentralizedStableCoin.sol";
 import {Test, console} from "forge-std/Test.sol";
 import {HelperConfig} from "../../script/HelperConfig.s.sol";
 import {MockV3Aggregator} from "../../test/mocks/MockV3Aggregator.sol";
+import {MockERC20WithDecimals} from "../../test/mocks/MockERC20WithDecimals.sol";
+import {MockERC20NoReturn} from "../../test/mocks/MockERC20NoReturn.sol";
 import {
     ERC20Mock
 } from "chainlink-brownie-contracts/contracts/src/v0.8/vendor/openzeppelin-solidity/v4.8.3/contracts/mocks/ERC20Mock.sol";
@@ -66,6 +68,63 @@ contract DSCEngineTest is Test {
         uint256 expectedWeth = 0.05 ether;
         uint256 actualWeth = dsce.getTokenAmountFromUsd(weth, usdAmount);
         assertEq(expectedWeth, actualWeth);
+    }
+
+    function testGetUsdValueUsesTokenAndFeedDecimals() public {
+        MockERC20WithDecimals sixDecimalToken = new MockERC20WithDecimals(6);
+        MockV3Aggregator sixDecimalFeed = new MockV3Aggregator(6, 2000e6);
+        address[] memory tokens = new address[](1);
+        address[] memory feeds = new address[](1);
+        tokens[0] = address(sixDecimalToken);
+        feeds[0] = address(sixDecimalFeed);
+        DSCEngine decimalAwareEngine = new DSCEngine(tokens, feeds, address(dsc));
+
+        assertEq(decimalAwareEngine.getUsdValue(address(sixDecimalToken), 1e6), 2000e18);
+    }
+
+    function testGetTokenAmountFromUsdUsesTokenAndFeedDecimals() public {
+        MockERC20WithDecimals sixDecimalToken = new MockERC20WithDecimals(6);
+        MockV3Aggregator sixDecimalFeed = new MockV3Aggregator(6, 2000e6);
+        address[] memory tokens = new address[](1);
+        address[] memory feeds = new address[](1);
+        tokens[0] = address(sixDecimalToken);
+        feeds[0] = address(sixDecimalFeed);
+        DSCEngine decimalAwareEngine = new DSCEngine(tokens, feeds, address(dsc));
+
+        assertEq(decimalAwareEngine.getTokenAmountFromUsd(address(sixDecimalToken), 100e18), 50_000);
+    }
+
+    function testGetUsdValueRevertsOnStalePrice() public {
+        vm.warp(block.timestamp + 3 hours + 1);
+
+        vm.expectRevert(bytes4(keccak256("OracleLib__StalePrice()")));
+        dsce.getUsdValue(weth, 1 ether);
+    }
+
+    function testGetUsdValueRevertsOnZeroPrice() public {
+        MockV3Aggregator(ethUsdPriceFeed).updateAnswer(0);
+
+        vm.expectRevert(bytes4(keccak256("OracleLib__InvalidPrice()")));
+        dsce.getUsdValue(weth, 1 ether);
+    }
+
+    function testSafeErc20SupportsTokensWithoutReturnValues() public {
+        MockERC20NoReturn noReturnToken = new MockERC20NoReturn();
+        address[] memory tokens = new address[](1);
+        address[] memory feeds = new address[](1);
+        tokens[0] = address(noReturnToken);
+        feeds[0] = ethUsdPriceFeed;
+        DSCEngine tokenEngine = new DSCEngine(tokens, feeds, address(dsc));
+
+        noReturnToken.mint(USER, 1 ether);
+        vm.startPrank(USER);
+        noReturnToken.approve(address(tokenEngine), 1 ether);
+        tokenEngine.depositCollateral(address(noReturnToken), 1 ether);
+        tokenEngine.redeemCollateral(address(noReturnToken), 1 ether);
+        vm.stopPrank();
+
+        assertEq(noReturnToken.balanceOf(USER), 1 ether);
+        assertEq(noReturnToken.balanceOf(address(tokenEngine)), 0);
     }
 
     //////////////////////////////////
@@ -247,6 +306,24 @@ contract DSCEngineTest is Test {
         assertEq(userBalance, 0);
     }
 
+    function testUnhealthyUserCanPartiallyRepayDsc() public {
+        vm.startPrank(USER);
+        ERC20Mock(weth).approve(address(dsce), 1 ether);
+        dsce.depositCollateralAndMintDsc(weth, 1 ether, 1000e18);
+        vm.stopPrank();
+        MockV3Aggregator(ethUsdPriceFeed).updateAnswer(1000e8);
+
+        vm.startPrank(USER);
+        dsc.approve(address(dsce), 100e18);
+        dsce.burnDsc(100e18);
+        vm.stopPrank();
+
+        (uint256 remainingDebt,) = dsce.getAccountInformation(USER);
+        assertEq(remainingDebt, 900e18);
+        assertEq(dsc.balanceOf(USER), 900e18);
+        assertLt(dsce.getHealthFactor(USER), dsce.getMinHealthFactor());
+    }
+
     ///////////////////////////////////
     // redeemCollateral Tests //
     //////////////////////////////////
@@ -414,6 +491,36 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    function testLiquidationCannotCoverMoreThanUserDebt() public {
+        vm.startPrank(USER);
+        ERC20Mock(weth).approve(address(dsce), 1 ether);
+        dsce.depositCollateralAndMintDsc(weth, 1 ether, 100e18);
+        vm.stopPrank();
+        MockV3Aggregator(ethUsdPriceFeed).updateAnswer(18e8);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(DSCEngine.DSCEngine__DebtToCoverExceedsUserDebt.selector, 101e18, 100e18)
+        );
+        dsce.liquidate(weth, USER, 101e18);
+    }
+
+    function testLiquidationRevertsWhenCollateralCannotCoverDebtAndBonus() public {
+        vm.startPrank(USER);
+        ERC20Mock(weth).approve(address(dsce), 1 ether);
+        dsce.depositCollateralAndMintDsc(weth, 1 ether, 1000e18);
+        vm.stopPrank();
+        MockV3Aggregator(ethUsdPriceFeed).updateAnswer(10e8);
+
+        uint256 expectedCollateral = dsce.getTokenAmountFromUsd(weth, 1000e18)
+            + (dsce.getTokenAmountFromUsd(weth, 1000e18) * 10 / 100);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DSCEngine.DSCEngine__InsufficientCollateralBalance.selector, expectedCollateral, 1 ether
+            )
+        );
+        dsce.liquidate(weth, USER, 1000e18);
+    }
+
     modifier liquidated() {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 100e18;
@@ -481,27 +588,32 @@ contract DSCEngineTest is Test {
     ///////////////////////////////////
     // View & Pure Function Tests //
     //////////////////////////////////
-    function testGetCollateralTokenPriceFeed() public {
+    function testGetCollateralTokenPriceFeed() public view {
         address priceFeed = dsce.getCollateralTokenPriceFeed(weth);
         assertEq(priceFeed, ethUsdPriceFeed);
     }
 
-    function testGetCollateralTokens() public {
+    function testGetCollateralTokens() public view {
         address[] memory collateralTokens = dsce.getCollateralTokens();
         assertEq(collateralTokens[0], weth);
     }
 
-    function testGetMinHealthFactor() public {
+    function testGetMinHealthFactor() public view {
         uint256 minHealthFactor = dsce.getMinHealthFactor();
         assertEq(minHealthFactor, 1e18);
     }
 
-    function testGetLiquidationThreshold() public {
+    function testGetLiquidationThreshold() public view {
         uint256 liquidationThreshold = dsce.getLiquidationThreshold();
         assertEq(liquidationThreshold, 50);
     }
 
-    function testGetAccountCollateralValueFromInformation() public depositedCollateral {
+    function testGetAccountCollateralValueFromInformation() public {
+        vm.startPrank(USER);
+        ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
+        dsce.depositCollateral(weth, AMOUNT_COLLATERAL);
+        vm.stopPrank();
+
         (, uint256 collateralValue) = dsce.getAccountInformation(USER);
         uint256 expectedCollateralValue = dsce.getUsdValue(weth, AMOUNT_COLLATERAL);
         assertEq(collateralValue, expectedCollateralValue);
@@ -526,12 +638,12 @@ contract DSCEngineTest is Test {
         assertEq(collateralValue, expectedCollateralValue);
     }
 
-    function testGetDsc() public {
+    function testGetDsc() public view {
         address dscAddress = dsce.getDsc();
         assertEq(dscAddress, address(dsc));
     }
 
-    function testLiquidationPrecision() public {
+    function testLiquidationPrecision() public view {
         uint256 expectedLiquidationPrecision = 100;
         uint256 actualLiquidationPrecision = dsce.getLiquidationPrecision();
         assertEq(actualLiquidationPrecision, expectedLiquidationPrecision);

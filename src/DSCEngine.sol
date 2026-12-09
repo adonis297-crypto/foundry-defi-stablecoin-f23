@@ -26,6 +26,9 @@ pragma solidity ^0.8.19;
 import {DecentralizedStableCoin} from "./DecentralizedStableCoin.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {OracleLib} from "./libraries/OracleLib.sol";
 
@@ -41,7 +44,7 @@ import {OracleLib} from "./libraries/OracleLib.sol";
  *
  * It is similar to DAI if DAI had no governance, no fees and was only backed by WETH and WBTC.
  *
- * Our DSC system should always be "overcollateralized". At no point, should the value of all collateral <= the $ backed value of all the DSC.
+ * Minting and withdrawals enforce user health against configured oracle prices. Market moves can still make the system undercollateralized.
  *
  * @notice This contract is the core of the DCS system. It handles all the logic for minting and redeeming DSC, as well as depositing and withdrawing collateral.
  * @notice This contract is very loosely based DAI on the MakerDAO DSS (DAI) system.
@@ -54,21 +57,24 @@ contract DSCEngine is ReentrancyGuard {
     error DSCEngine__NeedsMoreThanZero();
     error DSCEngine__TokenAddressesAndPriceFeedAddressesMustBeSameLength();
     error DSCEngine__NotAllowedToken();
-    error DSCEngine__TransferFailed();
     error DSCEngine__BreaksHealthFactor(uint256 healthFactor);
     error DSCEngine__MintFailed();
     error DSCEngine__HealthFactorOk();
     error DSCEngine__HealthFactorNotImproved();
+    error DSCEngine__InvalidConfiguration();
+    error DSCEngine__DebtToCoverExceedsUserDebt(uint256 requested, uint256 userDebt);
+    error DSCEngine__InsufficientCollateralBalance(uint256 requested, uint256 available);
 
     //////////////////
     // Types //
     //////////////////
     using OracleLib for AggregatorV3Interface;
+    using SafeERC20 for IERC20;
 
     //////////////////
     // State Variables //
     //////////////////
-    uint256 private constant ADDITIONAL_FEED_PRECISION = 1e10;
+    uint256 private constant ADDITIONAL_FEED_PRECISION = 1e10; // Retained for the existing precision getter.
     uint256 private constant PRECISION = 1e18;
     uint256 private constant LIQUIDATION_THRESHOLD = 50; // 200% overcollateralized
     uint256 private constant LIQUIDATION_PRECISION = 100;
@@ -76,7 +82,8 @@ contract DSCEngine is ReentrancyGuard {
     uint256 private constant LIQUIDATION_BONUS = 10; // 10% bonus
 
     mapping(address token => address priceFeed) private s_priceFeeds; // tokenToPriceFeed
-    mapping(address user => mapping(address token => uint256 amount)) private s_collateralDeposited;
+    mapping(address token => uint256 tokenUnit) private s_tokenUnits;
+    mapping(address user => mapping(address token => uint256 amount)) private s_collateralDeposited; // nexted mapping of user to token to amount deposited
     mapping(address user => uint256 amountDscMinted) private s_DSCMinted;
     address[] private s_collateralTokens;
 
@@ -115,7 +122,14 @@ contract DSCEngine is ReentrancyGuard {
             revert DSCEngine__TokenAddressesAndPriceFeedAddressesMustBeSameLength();
         }
         for (uint256 i = 0; i < tokenAddresses.length; i++) {
+            if (tokenAddresses[i] == address(0) || priceFeedAddresses[i] == address(0)) {
+                revert DSCEngine__InvalidConfiguration();
+            }
+            uint8 tokenDecimals = IERC20Metadata(tokenAddresses[i]).decimals();
+            uint8 feedDecimals = AggregatorV3Interface(priceFeedAddresses[i]).decimals();
+            if (tokenDecimals > 18 || feedDecimals > 18) revert DSCEngine__InvalidConfiguration();
             s_priceFeeds[tokenAddresses[i]] = priceFeedAddresses[i];
+            s_tokenUnits[tokenAddresses[i]] = 10 ** uint256(tokenDecimals);
             s_collateralTokens.push(tokenAddresses[i]);
         }
         i_dsc = DecentralizedStableCoin(dscAddress);
@@ -155,10 +169,7 @@ contract DSCEngine is ReentrancyGuard {
     {
         s_collateralDeposited[msg.sender][tokenCollateralAddress] += amountCollateral;
         emit CollateralDeposited(msg.sender, tokenCollateralAddress, amountCollateral);
-        bool success = IERC20(tokenCollateralAddress).transferFrom(msg.sender, address(this), amountCollateral);
-        if (!success) {
-            revert DSCEngine__TransferFailed();
-        }
+        IERC20(tokenCollateralAddress).safeTransferFrom(msg.sender, address(this), amountCollateral);
     }
 
     // in order to redeem collateral:
@@ -206,7 +217,6 @@ contract DSCEngine is ReentrancyGuard {
     // Do we need to check if this breaks the health factor?
     function burnDsc(uint256 amount) public moreThanZero(amount) nonReentrant {
         _burnDsc(amount, msg.sender, msg.sender);
-        _revertIfHealthFactorIsBroken(msg.sender); // I don't think this would ever hit...
     }
 
     // If we do start nearing undercollateralization, we need to allow someone to liquidate positions
@@ -224,23 +234,25 @@ contract DSCEngine is ReentrancyGuard {
      * @param user The user who has broken the health factor. Their _healthFactor should be below MIN_HEALTH_FACTOR
      * @param debtToCover The amount of DSC you want to burn to improve the users health factor
      * @notice You can partially liquidate a user.
-     * @notice You will can partially liquidate a user
      * @notice You will get a liquidation bonus for taking the users funds
-     * @notice This function working assumes the protocol will be roughly 200% overcollateralized in order for this to work.
-     * @notice A known bug would be if the protocol were 100% or less collateralized, then we wouldn't be able to incentive the liquidators.
-     * For example, if the price of the collateral plummeted before anyone could be liquidated.
+     * @notice Liquidations revert if the requested repayment plus bonus exceeds the borrower's deposited collateral.
      *
      * Follows CEI: Checks, Effects, Interactions
      */
     function liquidate(address collateral, address user, uint256 debtToCover)
         external
         moreThanZero(debtToCover)
+        isAllowedToken(collateral)
         nonReentrant
     {
         // need to check the health factor of the user
         uint256 startingUserHealthFactor = _healthFactor(user);
         if (startingUserHealthFactor >= MIN_HEALTH_FACTOR) {
             revert DSCEngine__HealthFactorOk();
+        }
+        uint256 userDebt = s_DSCMinted[user];
+        if (debtToCover > userDebt) {
+            revert DSCEngine__DebtToCoverExceedsUserDebt(debtToCover, userDebt);
         }
         // We want to burn their DSC "debt"
         // And take their collateral
@@ -256,6 +268,10 @@ contract DSCEngine is ReentrancyGuard {
         // 0.05 * 0.1 = 0.005. Getting 0.005 ETH
         uint256 bonusCollateral = (tokenAmountFromDebtCovered * LIQUIDATION_BONUS) / LIQUIDATION_PRECISION;
         uint256 totalCollateralToRedeem = tokenAmountFromDebtCovered + bonusCollateral;
+        uint256 userCollateral = s_collateralDeposited[user][collateral];
+        if (totalCollateralToRedeem > userCollateral) {
+            revert DSCEngine__InsufficientCollateralBalance(totalCollateralToRedeem, userCollateral);
+        }
         _redeemCollateral(user, msg.sender, collateral, totalCollateralToRedeem);
         // We need to burn DSC
         _burnDsc(debtToCover, user, msg.sender);
@@ -264,7 +280,7 @@ contract DSCEngine is ReentrancyGuard {
         if (endingUserHealthFactor <= startingUserHealthFactor) {
             revert DSCEngine__HealthFactorNotImproved();
         }
-        _revertIfHealthFactorIsBroken(msg.sender); // value of the collateral should always be more than minted DSC Always!!
+        _revertIfHealthFactorIsBroken(msg.sender);
     }
 
     ///////////////////////////////////////
@@ -277,11 +293,7 @@ contract DSCEngine is ReentrancyGuard {
      */
     function _burnDsc(uint256 amountDscToBurn, address onBehalfOf, address dscFrom) private {
         s_DSCMinted[onBehalfOf] -= amountDscToBurn;
-        bool success = i_dsc.transferFrom(dscFrom, address(this), amountDscToBurn);
-        // This conditional is hypothetically unreachable
-        if (!success) {
-            revert DSCEngine__TransferFailed();
-        }
+        IERC20(address(i_dsc)).safeTransferFrom(dscFrom, address(this), amountDscToBurn);
         i_dsc.burn(amountDscToBurn);
     }
 
@@ -290,10 +302,7 @@ contract DSCEngine is ReentrancyGuard {
     {
         s_collateralDeposited[from][tokenCollateralAddress] -= amountCollateral;
         emit CollateralRedeemed(from, to, tokenCollateralAddress, amountCollateral);
-        bool success = IERC20(tokenCollateralAddress).transfer(to, amountCollateral); // transfer is when you transfer from yourself and transferFrom is when you transfer from someone else
-        if (!success) {
-            revert DSCEngine__TransferFailed();
-        }
+        IERC20(tokenCollateralAddress).safeTransfer(to, amountCollateral);
     }
 
     function _getAccountInformation(address user)
@@ -339,10 +348,10 @@ contract DSCEngine is ReentrancyGuard {
         // price of ETH (token)
         // $/ETH ETH ??
         // $2000 / ETH. $1000 = 0.5 ETH
-        AggregatorV3Interface priceFeed = AggregatorV3Interface(s_priceFeeds[token]);
+        AggregatorV3Interface priceFeed = _getPriceFeed(token);
         (, int256 price,,,) = priceFeed.staleCheckLatestRoundData();
-        // ($10e18 * 1e18) / ($2000e8 * 1e10) = 0.005e18 = 0.005 ETH
-        return (usdAmountInWei * PRECISION) / (uint256(price) * ADDITIONAL_FEED_PRECISION);
+        uint256 feedUnit = 10 ** uint256(priceFeed.decimals());
+        return Math.mulDiv(usdAmountInWei, s_tokenUnits[token] * feedUnit, uint256(price) * PRECISION);
     }
 
     function getAccountCollateralValue(address user) public view returns (uint256 totalCollateralValueInUsd) {
@@ -357,11 +366,16 @@ contract DSCEngine is ReentrancyGuard {
     }
 
     function getUsdValue(address token, uint256 amount) public view returns (uint256) {
-        AggregatorV3Interface priceFeed = AggregatorV3Interface(s_priceFeeds[token]);
-        (, int256 price,,,) = priceFeed.latestRoundData();
-        // 1 ETH = $1000
-        // The returned value of CL will be 1000 * 1e8
-        return ((uint256(price) * ADDITIONAL_FEED_PRECISION) * amount) / PRECISION;
+        AggregatorV3Interface priceFeed = _getPriceFeed(token);
+        (, int256 price,,,) = priceFeed.staleCheckLatestRoundData();
+        uint256 feedUnit = 10 ** uint256(priceFeed.decimals());
+        return Math.mulDiv(amount, uint256(price) * PRECISION, s_tokenUnits[token] * feedUnit);
+    }
+
+    function _getPriceFeed(address token) private view returns (AggregatorV3Interface) {
+        address feed = s_priceFeeds[token];
+        if (feed == address(0)) revert DSCEngine__NotAllowedToken();
+        return AggregatorV3Interface(feed);
     }
 
     function _calculateHealthFactor(uint256 totalDscMinted, uint256 collateralValueInUsd)

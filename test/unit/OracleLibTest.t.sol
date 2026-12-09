@@ -42,4 +42,25 @@ contract OracleLibTest is StdCheats, Test {
         vm.expectRevert(OracleLib.OracleLib__StalePrice.selector);
         AggregatorV3Interface(address(aggregator)).staleCheckLatestRoundData();
     }
+
+    function testPriceRevertsOnZeroAnswer() public {
+        aggregator.updateAnswer(0);
+
+        vm.expectRevert(OracleLib.OracleLib__InvalidPrice.selector);
+        AggregatorV3Interface(address(aggregator)).staleCheckLatestRoundData();
+    }
+
+    function testPriceRevertsOnNegativeAnswer() public {
+        aggregator.updateAnswer(-1);
+
+        vm.expectRevert(OracleLib.OracleLib__InvalidPrice.selector);
+        AggregatorV3Interface(address(aggregator)).staleCheckLatestRoundData();
+    }
+
+    function testPriceRevertsWhenTimestampIsInFuture() public {
+        aggregator.updateRoundData(2, INITAL_PRICE, block.timestamp + 1, block.timestamp + 1);
+
+        vm.expectRevert(OracleLib.OracleLib__StalePrice.selector);
+        AggregatorV3Interface(address(aggregator)).staleCheckLatestRoundData();
+    }
 }
