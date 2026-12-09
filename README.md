@@ -3,8 +3,11 @@
 ![Smart Contract Development](https://img.shields.io/badge/Focus-Smart%20Contract%20Development-blue)
 ![Education](https://img.shields.io/badge/Learning-Cyfrin%20Updraft-orange)
 ![License](https://img.shields.io/badge/License-MIT%20License-yellow)
+![Framework](https://img.shields.io/badge/Framework-Foundry-black)
 
 A decentralized, overcollateralized stablecoin system built with Solidity and Foundry. DSC targets a 1:1 USD peg and is backed by exogenous WETH and WBTC collateral. The protocol has no governance token or protocol fees: minting, redemption, account health, and liquidation are enforced by the contracts and Chainlink-compatible price feeds.
+
+> **Educational project:** This repository demonstrates stablecoin accounting, oracle validation, health-factor enforcement, and liquidations. It is not production-ready financial infrastructure.
 
 ---
 
@@ -13,9 +16,12 @@ A decentralized, overcollateralized stablecoin system built with Solidity and Fo
 - [Overview](#overview)
 - [How It Works](#how-it-works)
 - [Architecture](#architecture)
+- [Contract Flow](#contract-flow)
 - [Getting Started](#getting-started)
 - [Testing](#testing)
+- [Makefile Commands](#makefile-commands)
 - [Invariants](#invariants)
+- [Security Notes](#security-notes)
 - [License](#license)
 
 ---
@@ -96,6 +102,30 @@ script/
 
 ---
 
+## Contract Flow
+
+### Deposit and mint
+
+1. Approve WETH or WBTC for `DSCEngine`.
+2. Call `depositCollateral(token, amount)` or `depositCollateralAndMintDsc(token, collateralAmount, dscAmount)`.
+3. The engine credits collateral and, for a combined transaction, increases DSC debt.
+4. The resulting Health Factor must remain at or above `1e18`.
+
+### Burn and redeem
+
+1. Approve the engine to spend DSC.
+2. Call `burnDsc(amount)`, `redeemCollateral(token, amount)`, or `redeemCollateralForDsc(token, collateralAmount, dscAmount)`.
+3. The engine returns collateral only if the user's resulting Health Factor remains healthy.
+
+### Liquidate
+
+1. Find a position with Health Factor below `1e18`.
+2. Approve DSC and call `liquidate(collateralToken, user, debtToCover)`.
+3. The engine burns the liquidator's DSC against the user's debt and transfers collateral equal to the covered debt plus a 10% bonus.
+4. Repayment is rejected if it exceeds the user's debt or if the requested collateral is unavailable.
+
+---
+
 ## Getting Started
 
 ### Prerequisites
@@ -114,15 +144,32 @@ forge install
 ### Build
 
 ```bash
-forge build
+make build
 ```
 
 ### Deploy (local Anvil)
 
 ```bash
-anvil
-forge script script/DeployDSC.s.sol --rpc-url http://localhost:8545 --broadcast
+make anvil
 ```
+
+In a second terminal:
+
+```bash
+make deploy-local
+```
+
+The local deployment is managed by `HelperConfig`: it creates mock WETH, WBTC, and Chainlink-style feeds when the active chain is Anvil.
+
+### Deploy to a configured network
+
+Set `RPC_URL` and `PRIVATE_KEY` for the target network, then run:
+
+```bash
+make deploy RPC_URL="$RPC_URL"
+```
+
+The Sepolia configuration reads `PRIVATE_KEY` from the environment. Never commit private keys or `.env` secrets.
 
 ---
 
@@ -131,19 +178,19 @@ forge script script/DeployDSC.s.sol --rpc-url http://localhost:8545 --broadcast
 ### Run all tests
 
 ```bash
-forge test
+make test
 ```
 
 ### Run unit tests only
 
 ```bash
-forge test --match-path test/unit/**
+make unit
 ```
 
 ### Run invariant tests
 
 ```bash
-forge test --match-path test/fuzz/Invariants.t.sol -vv
+make fuzz
 ```
 
 ### Run with verbosity
@@ -151,6 +198,26 @@ forge test --match-path test/fuzz/Invariants.t.sol -vv
 ```bash
 forge test -vvvv
 ```
+
+The fuzz suite uses 128 invariant runs and 128 calls per run by default, as configured in `foundry.toml`.
+
+---
+
+## Makefile Commands
+
+| Command | Purpose |
+|---|---|
+| `make help` | Display all available commands |
+| `make build` | Compile contracts |
+| `make test` | Run the complete Foundry suite |
+| `make unit` | Run unit tests |
+| `make fuzz` | Run fuzz and invariant tests |
+| `make fmt` | Format Solidity files |
+| `make check` | Check formatting and run tests |
+| `make clean` | Remove Foundry build artifacts |
+| `make anvil` | Start a local Anvil node |
+| `make deploy-local` | Deploy to Anvil |
+| `make deploy RPC_URL=<url>` | Broadcast a deployment to a configured RPC |
 
 ---
 
@@ -169,6 +236,18 @@ These checks do not simulate market price changes, oracle outages, non-standard 
 - Bounds all inputs to valid ranges to avoid meaningless reverts.
 - Tracks addresses that have deposited collateral so `mintDsc` always operates on a valid actor.
 - Calls collateral deposit, mint, burn, and health-preserving redemption actions across randomized actors and amounts.
+
+---
+
+## Security Notes
+
+- DSC is minted only through `DSCEngine`; the engine owns and controls the DSC ERC20 contract.
+- User positions remain collateralized at the 50% liquidation threshold enforced by Health Factor calculations.
+- Oracle reads reject stale, missing, future-dated, zero, and negative price data.
+- Fixed mock prices provide deterministic testing but do not represent live market behavior.
+- Stateful fuzzing is not a substitute for independent audits, formal verification, or adversarial review.
+
+Review [SECURITY_REVIEW.md](SECURITY_REVIEW.md) for assumptions, scope, and known limitations.
 
 ---
 
