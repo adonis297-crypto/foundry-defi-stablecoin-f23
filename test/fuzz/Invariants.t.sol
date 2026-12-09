@@ -9,11 +9,14 @@ import {DecentralizedStableCoin} from "../../src/DecentralizedStableCoin.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Handler} from "./Handler.t.sol";
 
+/// @title DSCEngine invariant tests
+/// @notice Checks protocol solvency, accounting consistency, health factors, and basic getter safety.
 contract Invariants is StdInvariant, Test {
     DSCEngine private dsce;
     DecentralizedStableCoin private dsc;
     Handler private handler;
 
+    /// @notice Deploys the protocol and directs the invariant runner to the fuzz handler.
     function setUp() external {
         DeployDSC deployer = new DeployDSC();
         (dsc, dsce,) = deployer.run();
@@ -21,6 +24,7 @@ contract Invariants is StdInvariant, Test {
         targetContract(address(handler));
     }
 
+    /// @notice Verifies collateral engine balances cover tracked DSC supply at fixed mock prices.
     /// @dev Prices remain fixed in this handler. Market moves can cause insolvency.
     function invariant_collateralValueCoversSupplyAtFixedMockPrices() public view {
         address[] memory tokens = dsce.getCollateralTokens();
@@ -31,6 +35,7 @@ contract Invariants is StdInvariant, Test {
         assertGe(totalValue, dsc.totalSupply());
     }
 
+    /// @notice Verifies aggregate tracked user debt equals DSC total supply.
     function invariant_supplyMatchesTrackedUserDebt() public view {
         uint256 totalDebt;
         uint256 userCount = handler.getUserCount();
@@ -42,6 +47,7 @@ contract Invariants is StdInvariant, Test {
         assertEq(totalDebt, dsc.totalSupply());
     }
 
+    /// @notice Verifies engine collateral balances equal tracked per-user collateral balances.
     function invariant_engineBalancesMatchTrackedCollateral() public view {
         address[] memory tokens = dsce.getCollateralTokens();
         uint256 userCount = handler.getUserCount();
@@ -54,6 +60,7 @@ contract Invariants is StdInvariant, Test {
         }
     }
 
+    /// @notice Verifies every tracked borrower remains at or above the minimum health factor.
     function invariant_trackedBorrowersRemainHealthyAtFixedMockPrices() public view {
         uint256 userCount = handler.getUserCount();
         for (uint256 i; i < userCount; ++i) {
@@ -63,6 +70,7 @@ contract Invariants is StdInvariant, Test {
         }
     }
 
+    /// @notice Verifies core protocol getters execute without reverting.
     function invariant_gettersShouldNotRevert() public view {
         dsce.getLiquidationBonus();
         dsce.getPrecision();

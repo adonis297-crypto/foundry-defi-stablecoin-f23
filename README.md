@@ -4,7 +4,7 @@
 ![Education](https://img.shields.io/badge/Learning-Cyfrin%20Updraft-orange)
 ![License](https://img.shields.io/badge/License-MIT%20License-yellow)
 
-A decentralized, algorithmic, overcollateralized stablecoin system built with Solidity and Foundry. DSC is pegged 1:1 to USD and backed entirely by exogenous crypto collateral (WETH & WBTC) — no governance, no fees, fully on-chain.
+A decentralized, overcollateralized stablecoin system built with Solidity and Foundry. DSC targets a 1:1 USD peg and is backed by exogenous WETH and WBTC collateral. The protocol has no governance token or protocol fees: minting, redemption, account health, and liquidation are enforced by the contracts and Chainlink-compatible price feeds.
 
 ---
 
@@ -27,19 +27,31 @@ A decentralized, algorithmic, overcollateralized stablecoin system built with So
 | Peg | 1 DSC = $1 USD |
 | Collateral | Exogenous (WETH, WBTC) |
 | Stability Mechanism | Algorithmic (overcollateralized) |
-| Minimum Collateral Ratio | 200% |
+| Liquidation Threshold | 50% of collateral USD value |
+| Minimum Health Factor | 1.00 |
+| Liquidation Bonus | 10% |
+| Oracle Timeout | 3 hours |
 | Framework | Foundry |
 
 DSC is inspired by MakerDAO's DAI but is intentionally minimal — no governance token, no stability fees, and no admin keys.
+
+The protocol's on-chain accounting is intentionally simple:
+
+- **Debt** is tracked by `DSCEngine` in units of DSC.
+- **Collateral** is tracked separately for each user and allowed token.
+- **Health Factor** is `(collateral USD value * 50%) / DSC debt`, expressed with 18 decimals.
+- **Minting and redemption** revert if the resulting position would have a Health Factor below `1e18`.
+- **Liquidations** are available only below the minimum Health Factor and remain restricted by the user's deposited collateral.
 
 ---
 
 ## How It Works
 
-1. **Deposit Collateral** — Users deposit WETH or WBTC as collateral into the `DSCEngine`.
-2. **Mint DSC** — Users can mint up to 50% of their collateral's USD value in DSC (200% collateralization ratio enforced).
-3. **Redeem Collateral** — Users burn DSC to unlock and withdraw their collateral.
-4. **Liquidation** — If a user's Health Factor drops below 1 (collateral value falls too close to minted DSC value), anyone can liquidate them and receive a 10% liquidation bonus.
+1. **Configure** — `DeployDSC` deploys the DSC token and `DSCEngine`, then registers allowed collateral tokens and Chainlink price feeds.
+2. **Deposit Collateral** — A user transfers WETH or WBTC into `DSCEngine` and receives protocol credit for that amount.
+3. **Mint DSC** — The engine increases the user's debt, checks their Health Factor, and asks the DSC contract to mint the requested amount.
+4. **Redeem or Burn** — Users can redeem collateral, burn DSC, or combine both operations while maintaining a healthy position.
+5. **Liquidate** — If a user's Health Factor drops below `1`, another account can repay DSC debt and receive the user's collateral plus the 10% liquidation bonus.
 
 > Minting and withdrawals enforce a per-user collateralization threshold using the configured oracle prices. A market price decline can still make the protocol undercollateralized; this is not an unconditional system-wide guarantee.
 
@@ -49,27 +61,38 @@ DSC is inspired by MakerDAO's DAI but is intentionally minimal — no governance
 
 ```
 src/
-├── DecentralizedStableCoin.sol   # ERC20 DSC token (mintable/burnable by DSCEngine only)
-└── DSCEngine.sol                 # Core logic: collateral, minting, liquidation, health factor
+├── DecentralizedStableCoin.sol   # ERC20 DSC token with owner-restricted mint/burn operations
+├── DSCEngine.sol                 # Collateral, account debt, Health Factor, redemption, and liquidation logic
+└── libraries/
+    └── OracleLib.sol             # Chainlink round and price staleness validation
 
 test/
 ├── unit/
-│   └── DSCEngineTest.t.sol       # Unit tests
+│   ├── DSCEngineTest.t.sol       # DSCEngine behavior and getter tests
+│   ├── DecentralizedStableCoinTest.t.sol
+│   └── OracleLibTest.t.sol
 └── fuzz/
     ├── Invariants.t.sol          # Invariant test suite
     └── Handler.t.sol             # Fuzzing handler (bounds + actor tracking)
+
+script/
+├── DeployDSC.s.sol               # Deployment and contract ownership setup
+└── HelperConfig.s.sol            # Network-specific collateral and price-feed configuration
 ```
 
 ### Key Contracts
 
 **`DecentralizedStableCoin.sol`**
-- ERC20 token with `mint` and `burn` restricted to the `DSCEngine` owner.
+- ERC20 token with `mint` and `burn` restricted to the contract owner, which is the deployed `DSCEngine`.
 
 **`DSCEngine.sol`**
-- Accepts WETH and WBTC as collateral via Chainlink price feeds.
-- Enforces a 200% collateralization ratio at all times.
+- Accepts WETH and WBTC as collateral through configured Chainlink price feeds.
+- Enforces the liquidation threshold before minting or redeeming.
 - Exposes `depositCollateral`, `mintDsc`, `redeemCollateral`, `burnDsc`, and `liquidate`.
 - Health Factor calculation determines liquidation eligibility.
+
+**`OracleLib.sol`**
+- Rejects missing round answers, stale prices older than three hours, future timestamps, and zero or negative answers.
 
 ---
 
@@ -83,7 +106,7 @@ test/
 ### Installation
 
 ```bash
-git clone https://github.com/adonis297-crypto/foundry-defi-stablecoin-f23
+git clone https://github.com/stash21x-crypto/foundry-defi-stablecoin-f23.git
 cd foundry-defi-stablecoin-f23
 forge install
 ```

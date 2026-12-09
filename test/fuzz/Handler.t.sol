@@ -1,5 +1,3 @@
-// Handler is going to narrow down the way we call function
-
 // SPDX-License-Identifier: MIT
 
 pragma solidity ^0.8.19;
@@ -9,6 +7,8 @@ import {DSCEngine} from "../../src/DSCEngine.sol";
 import {DecentralizedStableCoin} from "../../src/DecentralizedStableCoin.sol";
 import {ERC20Mock} from "@openzeppelin/contracts/mocks/token/ERC20Mock.sol";
 
+/// @title DSCEngine fuzz test handler
+/// @notice Restricts fuzz calls to valid protocol actions and tracks users with deposited collateral.
 contract Handler is Test {
     DSCEngine dsce;
     DecentralizedStableCoin dsc;
@@ -22,18 +22,19 @@ contract Handler is Test {
 
     uint256 MAX_DEPOSIT_SIZE = type(uint96).max; // the mazx uint96 value
 
+    /// @notice Initializes the handler with the deployed engine and DSC token.
     constructor(DSCEngine _dsce, DecentralizedStableCoin _dsc) {
-        // these are the contracts we want Handler to handle making calls to
         dsce = _dsce;
         dsc = _dsc;
 
         address[] memory collateralTokens = dsce.getCollateralTokens();
         weth = ERC20Mock(collateralTokens[0]);
         wbtc = ERC20Mock(collateralTokens[1]);
-
     }
 
-    // redeem collateral <-
+    /// @notice Deposits a bounded collateral amount as a randomly selected tracked user.
+    /// @param collateralSeed Selects WETH or WBTC.
+    /// @param amountCollateral Requested deposit amount; bounded to the handler limit.
     function depositCollateral(uint256 collateralSeed, uint256 amountCollateral) public {
         ERC20Mock collateral = _getCollateralFromSeed(collateralSeed);
         amountCollateral = bound(amountCollateral, 1, MAX_DEPOSIT_SIZE);
@@ -46,6 +47,9 @@ contract Handler is Test {
         _trackUser(msg.sender);
     }
 
+    /// @notice Mints a bounded amount of DSC against a randomly selected tracked user's collateral.
+    /// @param amount Requested mint amount.
+    /// @param addressSeed Selects the tracked user.
     function mintDsc(uint256 amount, uint256 addressSeed) public {
         if (usersWithCollateralDeposited.length == 0) {
             return;
@@ -66,6 +70,9 @@ contract Handler is Test {
         timesMintIsCalled++;
     }
 
+    /// @notice Redeems collateral only when it would not reduce the user's health factor below 1.
+    /// @param collateralSeed Selects WETH or WBTC.
+    /// @param amountCollateral Requested collateral redemption amount.
     function redeemCollateral(uint256 collateralSeed, uint256 amountCollateral) public {
         if (usersWithCollateralDeposited.length == 0) return;
         address sender = usersWithCollateralDeposited[collateralSeed % usersWithCollateralDeposited.length];
@@ -90,6 +97,9 @@ contract Handler is Test {
         dsce.redeemCollateral(address(collateral), amountCollateral);
     }
 
+    /// @notice Burns a bounded amount of DSC for a randomly selected borrower.
+    /// @param amount Requested DSC burn amount.
+    /// @param addressSeed Selects the tracked borrower.
     function burnDsc(uint256 amount, uint256 addressSeed) public {
         if (usersWithCollateralDeposited.length == 0) return;
         address sender = usersWithCollateralDeposited[addressSeed % usersWithCollateralDeposited.length];
@@ -102,6 +112,7 @@ contract Handler is Test {
         vm.stopPrank();
     }
 
+    /// @return The number of users tracked as having deposited collateral.
     function getUserCount() external view returns (uint256) {
         return usersWithCollateralDeposited.length;
     }

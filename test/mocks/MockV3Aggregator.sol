@@ -26,6 +26,8 @@ contract MockV3Aggregator {
         updateAnswer(_initialAnswer);
     }
 
+    /// @notice Updates the latest answer and advances the mock round counter.
+    /// @param _answer New mock oracle answer.
     function updateAnswer(int256 _answer) public {
         latestAnswer = _answer;
         latestTimestamp = block.timestamp;
@@ -35,6 +37,11 @@ contract MockV3Aggregator {
         getStartedAt[latestRound] = block.timestamp;
     }
 
+    /// @notice Sets an explicit mock round value for stale or malformed-price scenarios.
+    /// @param _roundId Round identifier.
+    /// @param _answer Mock answer value.
+    /// @param _timestamp Round update timestamp.
+    /// @param _startedAt Round start timestamp.
     function updateRoundData(uint80 _roundId, int256 _answer, uint256 _timestamp, uint256 _startedAt) public {
         latestRound = _roundId;
         latestAnswer = _answer;

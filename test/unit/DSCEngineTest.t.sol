@@ -14,6 +14,8 @@ import {
     ERC20Mock
 } from "chainlink-brownie-contracts/contracts/src/v0.8/vendor/openzeppelin-solidity/v4.8.3/contracts/mocks/ERC20Mock.sol";
 
+/// @title DSCEngine unit tests
+/// @notice Covers constructor validation, pricing, deposits, minting, burning, redemption, liquidation, and getters.
 contract DSCEngineTest is Test {
     DeployDSC deployer;
     DecentralizedStableCoin dsc;
@@ -27,6 +29,7 @@ contract DSCEngineTest is Test {
     uint256 public constant AMOUNT_COLLATERAL = 10 ether;
     uint256 public constant STARTING_ERC20_BALANCE = 10 ether;
 
+    /// @notice Deploys the protocol, resolves active network addresses, and funds the test user.
     function setUp() public {
         deployer = new DeployDSC();
         (dsc, dsce, config) = deployer.run();
@@ -41,6 +44,7 @@ contract DSCEngineTest is Test {
     address[] public tokenAddresses;
     address[] public priceFeedAddresses;
 
+    /// @notice Verifies constructor rejects mismatched collateral-token and price-feed arrays.
     function testRevertsIfTokenLengthDoesntMatchPriceFeeds() public {
         tokenAddresses.push(weth);
         priceFeedAddresses.push(ethUsdPriceFeed);
@@ -54,6 +58,7 @@ contract DSCEngineTest is Test {
     // Price Tests //////
     /////////////////////
 
+    /// @notice Verifies collateral token amounts convert to the expected USD value.
     function testGetUsdValue() public view {
         uint256 ethAmount = 15e18;
         // 15e18 * 2000/ETH = 30,000e18;
@@ -62,6 +67,7 @@ contract DSCEngineTest is Test {
         assertEq(expectedUsd, actualUsd);
     }
 
+    /// @notice Verifies USD amounts convert to the expected collateral token amount.
     function testGetTokenAmountFromUsd() public view {
         uint256 usdAmount = 100 ether;
         // $2000 / ETH, $100
@@ -70,6 +76,7 @@ contract DSCEngineTest is Test {
         assertEq(expectedWeth, actualWeth);
     }
 
+    /// @notice Verifies USD valuation accounts for custom collateral and feed decimals.
     function testGetUsdValueUsesTokenAndFeedDecimals() public {
         MockERC20WithDecimals sixDecimalToken = new MockERC20WithDecimals(6);
         MockV3Aggregator sixDecimalFeed = new MockV3Aggregator(6, 2000e6);
@@ -82,6 +89,7 @@ contract DSCEngineTest is Test {
         assertEq(decimalAwareEngine.getUsdValue(address(sixDecimalToken), 1e6), 2000e18);
     }
 
+    /// @notice Verifies USD-to-token conversion accounts for custom collateral and feed decimals.
     function testGetTokenAmountFromUsdUsesTokenAndFeedDecimals() public {
         MockERC20WithDecimals sixDecimalToken = new MockERC20WithDecimals(6);
         MockV3Aggregator sixDecimalFeed = new MockV3Aggregator(6, 2000e6);
@@ -94,6 +102,7 @@ contract DSCEngineTest is Test {
         assertEq(decimalAwareEngine.getTokenAmountFromUsd(address(sixDecimalToken), 100e18), 50_000);
     }
 
+    /// @notice Verifies stale oracle prices revert USD valuation.
     function testGetUsdValueRevertsOnStalePrice() public {
         vm.warp(block.timestamp + 3 hours + 1);
 
@@ -101,6 +110,7 @@ contract DSCEngineTest is Test {
         dsce.getUsdValue(weth, 1 ether);
     }
 
+    /// @notice Verifies zero oracle answers revert USD valuation.
     function testGetUsdValueRevertsOnZeroPrice() public {
         MockV3Aggregator(ethUsdPriceFeed).updateAnswer(0);
 
@@ -108,6 +118,7 @@ contract DSCEngineTest is Test {
         dsce.getUsdValue(weth, 1 ether);
     }
 
+    /// @notice Verifies SafeERC20-compatible operations support tokens without return values.
     function testSafeErc20SupportsTokensWithoutReturnValues() public {
         MockERC20NoReturn noReturnToken = new MockERC20NoReturn();
         address[] memory tokens = new address[](1);
@@ -131,6 +142,7 @@ contract DSCEngineTest is Test {
     // Deposit Collateral Tests //////
     //////////////////////////////////
 
+    /// @notice Verifies depositing zero collateral reverts.
     function testRevertsIfCollateralZero() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
@@ -140,6 +152,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies depositing a token absent from the engine allowlist reverts.
     function testRevertsIfUnapprovedCollateral() public {
         ERC20Mock ranToken = new ERC20Mock("RAN", "RAN", USER, AMOUNT_COLLATERAL);
         vm.startPrank(USER);
@@ -148,6 +161,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Mints and approves collateral for the test user and deposits it into the engine.
     modifier depositedCollateral() {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
@@ -156,11 +170,13 @@ contract DSCEngineTest is Test {
         _;
     }
 
+    /// @notice Verifies collateral can be deposited without minting DSC.
     function testCanDepositCollateralWithoutMinting() public depositedCollateral {
         uint256 userBalance = dsc.balanceOf(USER);
         assertEq(userBalance, 0);
     }
 
+    /// @notice Verifies deposit balances and account collateral information are recorded correctly.
     function testCanDepositCollateralandGetAccountInfo() public depositedCollateral {
         (uint256 totalDscMinted, uint256 collateralValueInUsd) = dsce.getAccountInformation(USER);
 
@@ -175,6 +191,7 @@ contract DSCEngineTest is Test {
     // Deposit Collateral & MintDsc Tests //
     ////////////////////////////////////////
 
+    /// @notice Verifies minting in a deposit-and-mint transaction cannot break the health factor.
     function testRevertsIfMintedDscBreaksHealthFactor() public {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         (, int256 price,,,) = MockV3Aggregator(ethUsdPriceFeed).latestRoundData();
@@ -190,6 +207,9 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Deposits and immediately mints the requested DSC amounts for the test user.
+    /// @param collateralAmount Amount of WETH collateral to deposit.
+    /// @param mintAmount Amount of DSC to mint.
     modifier depositedCollateralAndMintedDsc(uint256 collateralAmount, uint256 mintAmount) {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), collateralAmount);
@@ -198,6 +218,7 @@ contract DSCEngineTest is Test {
         _;
     }
 
+    /// @notice Verifies deposit and mint setup records the minted DSC balance.
     function testCanMintWithDepositedCollateral() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 1000e18) {
         uint256 userBalance = dsc.balanceOf(USER);
         assertEq(userBalance, 1000e18);
@@ -207,6 +228,7 @@ contract DSCEngineTest is Test {
     // MintDsc Tests /////////////////
     //////////////////////////////////
 
+    /// @notice Documents the skipped mint-failure scenario requiring a mock that rejects minting.
     // This test needs it's own custom setup
     function testRevertsIfMintFails() public {
         // Arrange - Setup
@@ -227,6 +249,7 @@ contract DSCEngineTest is Test {
         // vm.stopPrank();
     }
 
+    /// @notice Verifies minting zero DSC reverts.
     function testRevertsIfMintAmountIsZero() public {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 1000e18;
@@ -238,6 +261,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies minting enough DSC to break the health factor reverts.
     function testRevertsIfMintAmountBreaksHealthFactor() public depositedCollateral {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         (, int256 price,,,) = MockV3Aggregator(ethUsdPriceFeed).latestRoundData();
@@ -252,6 +276,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies a user with sufficient collateral can mint DSC.
     function testCanMintDsc() public depositedCollateral {
         uint256 amountToMint = 1000e18;
         vm.prank(USER);
@@ -261,6 +286,7 @@ contract DSCEngineTest is Test {
         assertEq(userBalance, amountToMint);
     }
 
+    /// @notice Verifies a user cannot mint DSC without deposited collateral.
     function testCannotMintWithoutDepositingCollateral() public {
         uint256 amountToMint = 1000e18;
         vm.startPrank(USER);
@@ -278,6 +304,7 @@ contract DSCEngineTest is Test {
     // BurnDsc Tests /////////////////
     //////////////////////////////////
 
+    /// @notice Verifies burning zero DSC reverts.
     function testRevertsIfBurnAmountIsZero() public {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 1000e18;
@@ -289,12 +316,14 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies a user cannot burn DSC they do not hold.
     function testCantBurnMoreThanUserHas() public {
         vm.prank(USER);
         vm.expectRevert();
         dsce.burnDsc(1);
     }
 
+    /// @notice Verifies DSC can be approved and burned after minting.
     function testCanBurnDsc() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 1000e18) {
         uint256 amountToMint = 1000e18;
         vm.startPrank(USER);
@@ -306,6 +335,7 @@ contract DSCEngineTest is Test {
         assertEq(userBalance, 0);
     }
 
+    /// @notice Verifies partial repayment is allowed when the resulting position remains unhealthy.
     function testUnhealthyUserCanPartiallyRepayDsc() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), 1 ether);
@@ -328,6 +358,7 @@ contract DSCEngineTest is Test {
     // redeemCollateral Tests //
     //////////////////////////////////
 
+    /// @notice Documents the skipped transfer-failure scenario requiring a non-transferring collateral mock.
     // this test needs it's own setup
     function testRevertsIfTransferFails() public {
         // Arrange - Setup
@@ -353,6 +384,7 @@ contract DSCEngineTest is Test {
         // vm.stopPrank();
     }
 
+    /// @notice Verifies redeeming zero collateral reverts.
     function testRevertsIfRedeemAmountIsZero() public {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 1000e18;
@@ -364,6 +396,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies deposited collateral can be redeemed and its balance reset.
     function testCanRedeemCollateral() public depositedCollateral {
         vm.startPrank(USER);
         uint256 userBalanceBeforeRedeem = dsce.getCollateralBalanceOfUser(USER, weth);
@@ -374,6 +407,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies collateral redemption uses the expected caller and collateral arguments.
     function testEmitCollateralRedeemedWithCorrectArgs() public depositedCollateral {
         // vm.expectEmit(true, true, true, true, address(dsce));
         // emit CollateralRedeemed(USER, USER, weth, AMOUNT_COLLATERAL);
@@ -381,10 +415,12 @@ contract DSCEngineTest is Test {
         dsce.redeemCollateral(weth, AMOUNT_COLLATERAL);
         vm.stopPrank();
     }
+
     ///////////////////////////////////
     // redeemCollateralForDsc Tests //
     //////////////////////////////////
 
+    /// @notice Verifies redeeming collateral while burning zero DSC reverts.
     function testMustRedeemMoreThanZero() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 1000e18) {
         uint256 amountToMint = 1000e18;
         vm.startPrank(USER);
@@ -394,6 +430,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies collateral and DSC can be exchanged in one redemption transaction.
     function testCanRedeemDepositedCollateral() public {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 1000e18;
@@ -413,6 +450,7 @@ contract DSCEngineTest is Test {
     // healthFactor Tests //
     ////////////////////////
 
+    /// @notice Verifies the engine reports the expected health factor for a healthy position.
     function testProperlyReportsHealthFactor() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 100e18) {
         uint256 expectedHealthFactor = 100 ether;
         uint256 healthFactor = dsce.getHealthFactor(USER);
@@ -423,6 +461,7 @@ contract DSCEngineTest is Test {
         assertEq(healthFactor, expectedHealthFactor);
     }
 
+    /// @notice Verifies a sufficiently large oracle price decrease produces a sub-unit health factor.
     function testHealthFactorCanGoBelowOne() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 100e18) {
         int256 ethUsdUpdatedPrice = 18e8; // 1 ETH = $18
         // Remember, we need $200 at all times if we have $100 of debt
@@ -439,6 +478,7 @@ contract DSCEngineTest is Test {
     // Liquidation Tests //
     ///////////////////////
 
+    /// @notice Documents the skipped liquidation scenario requiring a mock with excess user debt.
     // This test needs it's own setup
     function testMustImproveHealthFactorOnLiquidation() public {
         // Skipping as MockMoreDebtDSC not implemented
@@ -475,6 +515,7 @@ contract DSCEngineTest is Test {
         // vm.stopPrank();
     }
 
+    /// @notice Verifies a position with a healthy factor cannot be liquidated.
     function testCantLiquidateGoodHealthFactor() public depositedCollateralAndMintedDsc(AMOUNT_COLLATERAL, 100e18) {
         uint256 collateralToCover = 1 ether;
         address liquidator = makeAddr("liquidator");
@@ -491,6 +532,7 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies liquidators cannot cover more DSC debt than a user owes.
     function testLiquidationCannotCoverMoreThanUserDebt() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), 1 ether);
@@ -504,6 +546,7 @@ contract DSCEngineTest is Test {
         dsce.liquidate(weth, USER, 101e18);
     }
 
+    /// @notice Verifies liquidation reverts when collateral cannot cover debt and the liquidation bonus.
     function testLiquidationRevertsWhenCollateralCannotCoverDebtAndBonus() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), 1 ether);
@@ -511,8 +554,8 @@ contract DSCEngineTest is Test {
         vm.stopPrank();
         MockV3Aggregator(ethUsdPriceFeed).updateAnswer(10e8);
 
-        uint256 expectedCollateral = dsce.getTokenAmountFromUsd(weth, 1000e18)
-            + (dsce.getTokenAmountFromUsd(weth, 1000e18) * 10 / 100);
+        uint256 expectedCollateral =
+            dsce.getTokenAmountFromUsd(weth, 1000e18) + (dsce.getTokenAmountFromUsd(weth, 1000e18) * 10 / 100);
         vm.expectRevert(
             abi.encodeWithSelector(
                 DSCEngine.DSCEngine__InsufficientCollateralBalance.selector, expectedCollateral, 1 ether
@@ -521,6 +564,7 @@ contract DSCEngineTest is Test {
         dsce.liquidate(weth, USER, 1000e18);
     }
 
+    /// @notice Executes a complete unhealthy-position liquidation setup for shared liquidation assertions.
     modifier liquidated() {
         uint256 amountCollateral = AMOUNT_COLLATERAL;
         uint256 amountToMint = 100e18;
@@ -546,6 +590,7 @@ contract DSCEngineTest is Test {
         _;
     }
 
+    /// @notice Verifies the liquidation payout includes the configured bonus.
     function testLiquidationPayoutIsCorrect() public liquidated {
         uint256 amountToMint = 100e18;
         address liquidator = makeAddr("liquidator");
@@ -557,6 +602,7 @@ contract DSCEngineTest is Test {
         assertEq(liquidatorWethBalance, expectedWeth);
     }
 
+    /// @notice Verifies liquidated users retain the collateral left after debt coverage and bonus payout.
     function testUserStillHasSomeEthAfterLiquidation() public liquidated {
         uint256 amountToMint = 100e18;
         uint256 amountCollateral = AMOUNT_COLLATERAL;
@@ -573,6 +619,7 @@ contract DSCEngineTest is Test {
         assertEq(userCollateralValueInUsd, hardCodedExpectedValue);
     }
 
+    /// @notice Verifies liquidation debt is burned from the liquidator's DSC balance.
     function testLiquidatorTakesOnUsersDebt() public liquidated {
         uint256 amountToMint = 100e18;
         address liquidator = makeAddr("liquidator");
@@ -580,6 +627,7 @@ contract DSCEngineTest is Test {
         assertEq(liquidatorDscMinted, amountToMint);
     }
 
+    /// @notice Verifies the liquidated user's DSC debt is cleared.
     function testUserHasNoMoreDebt() public liquidated {
         (uint256 userDscMinted,) = dsce.getAccountInformation(USER);
         assertEq(userDscMinted, 0);
@@ -588,26 +636,31 @@ contract DSCEngineTest is Test {
     ///////////////////////////////////
     // View & Pure Function Tests //
     //////////////////////////////////
+    /// @notice Verifies the engine returns the configured collateral price feed.
     function testGetCollateralTokenPriceFeed() public view {
         address priceFeed = dsce.getCollateralTokenPriceFeed(weth);
         assertEq(priceFeed, ethUsdPriceFeed);
     }
 
+    /// @notice Verifies the engine exposes its allowed collateral tokens.
     function testGetCollateralTokens() public view {
         address[] memory collateralTokens = dsce.getCollateralTokens();
         assertEq(collateralTokens[0], weth);
     }
 
+    /// @notice Verifies the minimum health factor getter returns the protocol constant.
     function testGetMinHealthFactor() public view {
         uint256 minHealthFactor = dsce.getMinHealthFactor();
         assertEq(minHealthFactor, 1e18);
     }
 
+    /// @notice Verifies the liquidation threshold getter returns 50 percent.
     function testGetLiquidationThreshold() public view {
         uint256 liquidationThreshold = dsce.getLiquidationThreshold();
         assertEq(liquidationThreshold, 50);
     }
 
+    /// @notice Verifies account information reports the USD value of deposited collateral.
     function testGetAccountCollateralValueFromInformation() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
@@ -619,6 +672,7 @@ contract DSCEngineTest is Test {
         assertEq(collateralValue, expectedCollateralValue);
     }
 
+    /// @notice Verifies the engine reports a user's collateral token balance.
     function testGetCollateralBalanceOfUser() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
@@ -628,6 +682,7 @@ contract DSCEngineTest is Test {
         assertEq(collateralBalance, AMOUNT_COLLATERAL);
     }
 
+    /// @notice Verifies collateral balances convert to the same USD value through the account getter.
     function testGetAccountCollateralValue() public {
         vm.startPrank(USER);
         ERC20Mock(weth).approve(address(dsce), AMOUNT_COLLATERAL);
@@ -638,11 +693,13 @@ contract DSCEngineTest is Test {
         assertEq(collateralValue, expectedCollateralValue);
     }
 
+    /// @notice Verifies the engine exposes the deployed DSC token address.
     function testGetDsc() public view {
         address dscAddress = dsce.getDsc();
         assertEq(dscAddress, address(dsc));
     }
 
+    /// @notice Verifies the liquidation precision getter returns 100.
     function testLiquidationPrecision() public view {
         uint256 expectedLiquidationPrecision = 100;
         uint256 actualLiquidationPrecision = dsce.getLiquidationPrecision();

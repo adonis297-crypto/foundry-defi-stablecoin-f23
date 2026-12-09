@@ -7,9 +7,12 @@ import {Test, console} from "forge-std/Test.sol";
 import {StdCheats} from "forge-std/StdCheats.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
+/// @title DecentralizedStableCoin unit tests
+/// @notice Verifies minting and burning authorization, zero-value guards, and balance checks.
 contract DecentralizedStablecoinTest is StdCheats, Test {
     DecentralizedStableCoin dsc;
 
+    /// @notice Deploys a fresh DSC token for each test.
     function setUp() public {
         dsc = new DecentralizedStableCoin();
     }
@@ -18,12 +21,14 @@ contract DecentralizedStablecoinTest is StdCheats, Test {
                                 MINTTEST
     //////////////////////////////////////////////////////////////*/
 
+    /// @notice Verifies minting zero DSC reverts.
     function testMustMintMoreThanZero() public {
         vm.prank(dsc.owner());
         vm.expectRevert(DecentralizedStableCoin.DecentralizedStableCoin__AmountMustBeMoreThanZero.selector);
         dsc.mint(address(this), 0);
     }
 
+    /// @notice Verifies minting to the zero address reverts.
     function testCantMintToZeroAddress() public {
         vm.startPrank(dsc.owner());
         vm.expectRevert(DecentralizedStableCoin.DecentralizedStableCoin__NotZeroAddress.selector);
@@ -31,6 +36,7 @@ contract DecentralizedStablecoinTest is StdCheats, Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies only the owner can mint DSC.
     function testCannotMintIfNotOwner() public {
         address unauthorizedUser = address(1);
 
@@ -44,6 +50,7 @@ contract DecentralizedStablecoinTest is StdCheats, Test {
                                 BURNTEST
     //////////////////////////////////////////////////////////////*/
 
+    /// @notice Verifies burning zero DSC reverts.
     function testMustBurnMoreThanZero() public {
         vm.startPrank(dsc.owner());
         dsc.mint(address(this), 100);
@@ -52,6 +59,7 @@ contract DecentralizedStablecoinTest is StdCheats, Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies users cannot burn more DSC than their balance.
     function testCantBurnMoreThanYouHave() public {
         vm.startPrank(dsc.owner());
         dsc.mint(address(this), 100);
@@ -60,6 +68,7 @@ contract DecentralizedStablecoinTest is StdCheats, Test {
         vm.stopPrank();
     }
 
+    /// @notice Verifies only the owner can burn DSC.
     function testCannotBurnIfNotOwner() public {
         address unauthorizedUser = address(1);
 

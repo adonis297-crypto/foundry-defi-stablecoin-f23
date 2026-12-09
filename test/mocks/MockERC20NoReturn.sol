@@ -11,19 +11,23 @@ contract MockERC20NoReturn {
     mapping(address account => uint256 balance) public balanceOf;
     mapping(address account => mapping(address spender => uint256 amount)) public allowance;
 
+    /// @notice Mints tokens without emitting an ERC20 transfer event.
     function mint(address account, uint256 amount) external {
         totalSupply += amount;
         balanceOf[account] += amount;
     }
 
+    /// @notice Approves a spender for the caller.
     function approve(address spender, uint256 amount) external {
         allowance[msg.sender][spender] = amount;
     }
 
+    /// @notice Transfers tokens and intentionally returns no ERC20 boolean.
     function transfer(address to, uint256 amount) external {
         _transfer(msg.sender, to, amount);
     }
 
+    /// @notice Transfers tokens from an approved account and intentionally returns no boolean.
     function transferFrom(address from, address to, uint256 amount) external {
         uint256 allowed = allowance[from][msg.sender];
         require(allowed >= amount, "allowance too low");
